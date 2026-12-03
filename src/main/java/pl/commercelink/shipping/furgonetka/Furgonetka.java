@@ -24,6 +24,8 @@ class Furgonetka implements ShippingProvider {
     private static final String LABEL_ACCEPT = "application/pdf, text/plain";
 
     private static final String PICKUP_COMMAND_PATH = "/pickup-commands/";
+    /** The most days Furgonetka answers pickup-date-proposals for. */
+    private static final int MAX_PICKUP_DAYS_AHEAD = 7;
     private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("HH:mm");
 
     private final RestApiWithRetry restApi;
@@ -241,13 +243,40 @@ class Furgonetka implements ShippingProvider {
         Package details = getPackageDetails(externalId);
         // Furgonetka books the courier itself for some packages (e.g. a return collected from a customer): it then
         // reports a pickup_number, and ShipmentParcelResult leaves no pickup to order.
+        boolean pickupToOrder = details.isPickupAvailable()
+                && (details.getPickupNumber() != null || offersPickupDates(externalId));
         List<ShipmentResult.ShipmentParcelResult> parcels = details.getParcels().stream()
                 .map(p -> new ShipmentResult.ShipmentParcelResult(p.getPackageNo(), p.getService(), p.getTrackingUrl(),
-                        details.isPickupAvailable(), details.getPickupNumber()))
+                        pickupToOrder, details.getPickupNumber()))
                 .toList();
         String managementUrl = parcels.isEmpty() ? null
                 : "https://furgonetka.pl/konto/zamowione/" + parcels.get(0).trackingNo();
         return ShipmentCreation.succeeded(commandId, new ShipmentResult(externalId, parcels, managementUrl));
+    }
+
+    /**
+     * pickup_available alone does not say a courier can be ordered: Furgonetka sets it also for a package it offers no
+     * pickup date for (InPost to a parcel locker, read from the sandbox), and it answers "sent" for a package whose
+     * courier it booked itself (read from production). Either package would wait for a pickup nobody can order.
+     */
+    private boolean offersPickupDates(String externalId) {
+        try {
+            return !pickupWindows(List.of(externalId), LocalDate.now(), MAX_PICKUP_DAYS_AHEAD).isEmpty();
+        } catch (RuntimeException ex) {
+            if (ex.getCause() instanceof HttpClientException http && isPickupAlreadyOrdered(http)) {
+                return false;
+            }
+            // any other failure says nothing about the package, and hiding one that needs a courier leaves it uncollected
+            log.warn("Pickup dates of package {} could not be read; it is taken as waiting for a pickup: {}",
+                    externalId, ex.getMessage());
+            return true;
+        }
+    }
+
+    private static boolean isPickupAlreadyOrdered(HttpClientException ex) {
+        return ex.getStatusCode() == 400
+                && ex.getResponseBody() != null
+                && ex.getResponseBody().contains("\"code\":\"sent\"");
     }
 
     private static String joinedErrors(List<Error> errors, String fallback) {

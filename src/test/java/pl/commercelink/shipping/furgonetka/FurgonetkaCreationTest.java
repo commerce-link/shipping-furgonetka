@@ -40,6 +40,24 @@ class FurgonetkaCreationTest {
         return JSON.readValue(body, type);
     }
 
+    private static final String OPEN_WINDOW = "{\"date\":\"2026-12-04\",\"min_time\":\"09:00\",\"max_time\":\"17:00\","
+            + "\"available\":true,\"hash\":\"w-1\"}";
+
+    private static String proposals(String packageId, String proposals) {
+        return "{\"packages\":[{\"package_id\":\"" + packageId + "\",\"proposals\":[" + proposals + "]}]}";
+    }
+
+    private void orderedPackageOpenToAPickup(String packageId, String service) throws Exception {
+        when(restApi.fetchWithAuthRetry(eq("/order-commands/cmd-1"), anyMap(), eq(OrderCommandStatusResponse.class)))
+                .thenReturn(json("{\"status\":\"successful\",\"errors\":[],\"successfully_ordered_packages\":["
+                        + packageId + "]}", OrderCommandStatusResponse.class));
+        when(restApi.fetchWithAuthRetry(eq("/packages/" + packageId), anyMap(), eq(Package.class)))
+                .thenReturn(json("{\"package_id\":\"" + packageId + "\",\"state\":\"ordered\",\"pickup_available\":true,"
+                        + "\"pickup_number\":null,\"pickup_date\":null,\"service\":\"" + service + "\",\"parcels\":["
+                        + "{\"package_no\":\"682300366600024125665410\",\"service\":\"" + service + "\"}]}",
+                        Package.class));
+    }
+
     @Test
     void createShipmentOrdersThePackageUnderTheCallersCommandAndReturnsPendingWithItsId() throws Exception {
         // given
@@ -158,6 +176,8 @@ class FurgonetkaCreationTest {
         when(restApi.fetchWithAuthRetry(eq("/packages/21480003"), anyMap(), eq(Package.class)))
                 .thenReturn(json("{\"package_id\":\"21480003\",\"pickup_available\":true,\"parcels\":[{\"package_no\":"
                         + "\"0000889416460Q\",\"service\":\"dpd\",\"tracking_url\":\"https://t/1\"}]}", Package.class));
+        when(restApi.postWithAuthRetry(eq("/packages/pickup-date-proposals"), any(), eq(PickupDateProposalsResponse.class)))
+                .thenReturn(json(proposals("21480003", OPEN_WINDOW), PickupDateProposalsResponse.class));
 
         // when
         ShipmentCreation result = furgonetka().checkShipmentCreation("cmd-1", "21480003");
@@ -209,6 +229,93 @@ class FurgonetkaCreationTest {
         ShipmentResult.ShipmentParcelResult parcel = result.result().parcels().get(0);
         assertTrue(parcel.pickupRequired());
         assertNull(parcel.pickupNumber());
+    }
+
+    @Test
+    void checkOfAPackageFurgonetkaOffersNoPickupDateForNeedsNoPickup() throws Exception {
+        // given: shape of an InPost parcel-locker package read from the sandbox right after its order command
+        orderedPackageOpenToAPickup("22080823", "inpost");
+        ArgumentCaptor<Object> asked = ArgumentCaptor.forClass(Object.class);
+        when(restApi.postWithAuthRetry(eq("/packages/pickup-date-proposals"), asked.capture(),
+                eq(PickupDateProposalsResponse.class)))
+                .thenReturn(json(proposals("22080823", ""), PickupDateProposalsResponse.class));
+
+        // when
+        ShipmentCreation result = furgonetka().checkShipmentCreation("cmd-1", "22080823");
+
+        // then
+        assertEquals(CommandStatus.SUCCEEDED, result.status());
+        ShipmentResult.ShipmentParcelResult parcel = result.result().parcels().get(0);
+        assertFalse(parcel.pickupRequired());
+        assertNull(parcel.pickupNumber());
+        JsonNode sent = JSON.readTree(JSON.writeValueAsString(asked.getValue()));
+        assertEquals("22080823", sent.get("packages").get(0).get("id").asText());
+        assertEquals(7, sent.get("days_ahead").asInt());
+    }
+
+    @Test
+    void checkOfAPackageFurgonetkaRefusesPickupDatesForNeedsNoPickup() throws Exception {
+        // given: the answer of production for a package whose courier Furgonetka booked itself
+        orderedPackageOpenToAPickup("272717671", "inpost");
+        when(restApi.postWithAuthRetry(eq("/packages/pickup-date-proposals"), any(), eq(PickupDateProposalsResponse.class)))
+                .thenThrow(new HttpClientException(400, "{\"errors\":[{\"path\":\"/packages/0/id\",\"message\":"
+                        + "\"Przesyłka została już zamówiona\",\"details\":\"\",\"code\":\"sent\"}]}"));
+
+        // when
+        ShipmentCreation result = furgonetka().checkShipmentCreation("cmd-1", "272717671");
+
+        // then
+        assertEquals(CommandStatus.SUCCEEDED, result.status());
+        assertFalse(result.result().parcels().get(0).pickupRequired());
+    }
+
+    @Test
+    void checkOfAPackageWhosePickupDatesCouldNotBeReadStillNeedsAPickup() throws Exception {
+        // given: the package is ordered either way, and hiding one that needs a courier would leave it uncollected
+        orderedPackageOpenToAPickup("21480003", "dpd");
+        when(restApi.postWithAuthRetry(eq("/packages/pickup-date-proposals"), any(), eq(PickupDateProposalsResponse.class)))
+                .thenThrow(new HttpClientException(503, "Service Unavailable"));
+
+        // when
+        ShipmentCreation result = furgonetka().checkShipmentCreation("cmd-1", "21480003");
+
+        // then
+        assertEquals(CommandStatus.SUCCEEDED, result.status());
+        assertTrue(result.result().parcels().get(0).pickupRequired());
+    }
+
+    @Test
+    void checkOfAPackageRefusedPickupDatesForAnotherReasonStillNeedsAPickup() throws Exception {
+        // given: the answer of production to a ready date already past in Poland
+        orderedPackageOpenToAPickup("21480003", "dpd");
+        when(restApi.postWithAuthRetry(eq("/packages/pickup-date-proposals"), any(), eq(PickupDateProposalsResponse.class)))
+                .thenThrow(new HttpClientException(400, "{\"errors\":[{\"path\":\"/ready_date\",\"message\":"
+                        + "\"Podaj późniejszą datę\",\"details\":\"\",\"code\":\"notGreater\"}]}"));
+
+        // when
+        ShipmentCreation result = furgonetka().checkShipmentCreation("cmd-1", "21480003");
+
+        // then
+        assertTrue(result.result().parcels().get(0).pickupRequired());
+    }
+
+    @Test
+    void checkOfAPackageWithABookedCourierDoesNotAskForPickupDates() throws Exception {
+        // given
+        when(restApi.fetchWithAuthRetry(eq("/order-commands/cmd-1"), anyMap(), eq(OrderCommandStatusResponse.class)))
+                .thenReturn(json("{\"status\":\"successful\",\"successfully_ordered_packages\":[272449427]}",
+                        OrderCommandStatusResponse.class));
+        when(restApi.fetchWithAuthRetry(eq("/packages/272449427"), anyMap(), eq(Package.class)))
+                .thenReturn(json("{\"package_id\":\"272449427\",\"pickup_available\":false,\"pickup_number\":"
+                        + "\"1168168173\",\"parcels\":[{\"package_no\":\"620999666687875434683085\",\"service\":"
+                        + "\"inpost\"}]}", Package.class));
+
+        // when
+        ShipmentCreation result = furgonetka().checkShipmentCreation("cmd-1", "272449427");
+
+        // then
+        assertFalse(result.result().parcels().get(0).pickupRequired());
+        verify(restApi, never()).postWithAuthRetry(eq("/packages/pickup-date-proposals"), any(), any());
     }
 
     @Test
