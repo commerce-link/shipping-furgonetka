@@ -24,6 +24,11 @@ class Furgonetka implements ShippingProvider {
     private static final String LABEL_ACCEPT = "application/pdf, text/plain";
 
     private static final String PICKUP_COMMAND_PATH = "/pickup-commands/";
+    /**
+     * Services Furgonetka proposes no pickup dates for: the courier is ordered without one and Furgonetka answers with
+     * the window it booked. Only services this was checked for; any other without proposals has no pickup to order.
+     */
+    private static final Set<String> SERVICES_WITHOUT_PICKUP_WINDOW = Set.of("inpost");
     private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("HH:mm");
 
     private final RestApiWithRetry restApi;
@@ -402,9 +407,18 @@ class Furgonetka implements ShippingProvider {
     }
 
     @Override
+    public boolean ordersPickupWithoutWindow(List<String> externalIds,
+                                             pl.commercelink.shipping.api.ShipmentAddress pickup) {
+        return !externalIds.isEmpty() && externalIds.stream().map(this::getPackageDetails)
+                .allMatch(p -> SERVICES_WITHOUT_PICKUP_WINDOW.contains(p.getService())
+                        && p.isPickupAvailable() && p.getPickupNumber() == null);
+    }
+
+    @Override
     public PickupOrder orderPickup(List<String> externalIds, PickupWindow window, String commandId) {
-        PickupCommandRequest body = new PickupCommandRequest(packageIds(externalIds), new PickupCommandRequest.PickupDate(
-                window.date().toString(), window.from().format(HOUR), window.to().format(HOUR), window.token()));
+        PickupCommandRequest.PickupDate pickupDate = window == null ? null : new PickupCommandRequest.PickupDate(
+                window.date().toString(), window.from().format(HOUR), window.to().format(HOUR), window.token());
+        PickupCommandRequest body = new PickupCommandRequest(packageIds(externalIds), pickupDate);
         sendCommand(PICKUP_COMMAND_PATH + commandId, body, "Pickup command " + commandId);
         return PickupOrder.pending(commandId);
     }
