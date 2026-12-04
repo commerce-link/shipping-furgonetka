@@ -24,6 +24,11 @@ class Furgonetka implements ShippingProvider {
     private static final String LABEL_ACCEPT = "application/pdf, text/plain";
 
     private static final String PICKUP_COMMAND_PATH = "/pickup-commands/";
+    /**
+     * Services Furgonetka proposes no pickup dates for: the courier is ordered without one and Furgonetka answers with
+     * the window it booked. Only services this was checked for; any other without proposals has no pickup to order.
+     */
+    private static final Set<String> SERVICES_WITHOUT_PICKUP_WINDOW = Set.of("inpost");
     private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("HH:mm");
 
     private final RestApiWithRetry restApi;
@@ -402,11 +407,40 @@ class Furgonetka implements ShippingProvider {
     }
 
     @Override
+    public boolean ordersPickupWithoutWindow(List<String> externalIds,
+                                             pl.commercelink.shipping.api.ShipmentAddress pickup) {
+        return !externalIds.isEmpty() && externalIds.stream().map(this::getPackageDetails)
+                .allMatch(p -> SERVICES_WITHOUT_PICKUP_WINDOW.contains(p.getService())
+                        && p.isPickupAvailable() && p.getPickupNumber() == null);
+    }
+
+    @Override
     public PickupOrder orderPickup(List<String> externalIds, PickupWindow window, String commandId) {
-        PickupCommandRequest body = new PickupCommandRequest(packageIds(externalIds), new PickupCommandRequest.PickupDate(
-                window.date().toString(), window.from().format(HOUR), window.to().format(HOUR), window.token()));
+        PickupCommandRequest.PickupDate pickupDate = window == null ? null : new PickupCommandRequest.PickupDate(
+                window.date().toString(), window.from().format(HOUR), window.to().format(HOUR), window.token());
+        PickupCommandRequest body = new PickupCommandRequest(packageIds(externalIds), pickupDate);
         sendCommand(PICKUP_COMMAND_PATH + commandId, body, "Pickup command " + commandId);
         return PickupOrder.pending(commandId);
+    }
+
+    private PickupOrder pickupSucceeded(String commandId, String pickupId, List<String> packageIds) {
+        return PickupOrder.succeeded(commandId, pickupId, packageIds,
+                packageIds.isEmpty() ? null : bookedWindow(packageIds.get(0)));
+    }
+
+    /**
+     * The window of the package's booked pickup: for a pickup ordered without a window it is the only place Furgonetka
+     * tells it. Null when it cannot be read, since the courier is ordered either way.
+     */
+    private PickupWindow bookedWindow(String packageId) {
+        try {
+            Package.BookedPickup booked = getPackageDetails(packageId).getBookedPickup();
+            return booked == null ? null : new PickupWindow(LocalDate.parse(booked.date()),
+                    LocalTime.parse(booked.minTime()), LocalTime.parse(booked.maxTime()), null);
+        } catch (RuntimeException e) {
+            log.warn("Pickup window of package {} could not be read from Furgonetka", packageId, e);
+            return null;
+        }
     }
 
     @Override
@@ -430,7 +464,7 @@ class Furgonetka implements ShippingProvider {
                     ? PickupOrder.failed(commandId,
                             joinedErrors(status.getErrors(), "Furgonetka did not order the pickup"))
                     // one detail per pickup Furgonetka booked: a package listed in none of them was not picked up
-                    : PickupOrder.succeeded(commandId, status.getDetails().get(0).getPickupId(),
+                    : pickupSucceeded(commandId, status.getDetails().get(0).getPickupId(),
                             status.getDetails().stream().flatMap(d -> d.getPackageIds().stream()).distinct().toList());
             case "error" -> PickupOrder.failed(commandId, joinedErrors(status.getErrors(), "Furgonetka did not order the pickup"));
             default -> PickupOrder.pending(commandId);
