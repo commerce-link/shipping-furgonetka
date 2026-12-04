@@ -177,6 +177,42 @@ class FurgonetkaPickupTest {
     }
 
     @Test
+    void checkOfASuccessfulPickupGivesTheWindowFurgonetkaBooked() throws Exception {
+        // given
+        when(restApi.fetchWithAuthRetry(eq("/pickup-commands/cmd-1"), anyMap(), eq(PickupCommandStatusResponse.class)))
+                .thenReturn(JSON.readValue("{\"status\":\"successful\",\"errors\":[],\"pickup_details\":[{\"pickup_id\":"
+                        + "\"1014314455\",\"package_ids\":[22080823]}]}", PickupCommandStatusResponse.class));
+        when(restApi.fetchWithAuthRetry(eq("/packages/22080823"), anyMap(), eq(Package.class)))
+                .thenReturn(JSON.readValue("{\"package_id\":\"22080823\",\"pickup_number\":\"1014314455\",\"pickup_date\":"
+                        + "{\"date\":\"2026-12-04\",\"min_time\":\"09:00\",\"max_time\":\"15:00\",\"hash\":null,\"info\":null,"
+                        + "\"custom_description\":null}}", Package.class));
+
+        // when
+        PickupOrder order = furgonetka().checkPickupOrder("cmd-1");
+
+        // then
+        assertEquals(new PickupWindow(LocalDate.of(2026, 12, 4), LocalTime.of(9, 0), LocalTime.of(15, 0), null),
+                order.bookedWindow());
+    }
+
+    @Test
+    void aPickupWhoseWindowCannotBeReadIsStillOrdered() throws Exception {
+        // given
+        when(restApi.fetchWithAuthRetry(eq("/pickup-commands/cmd-1"), anyMap(), eq(PickupCommandStatusResponse.class)))
+                .thenReturn(JSON.readValue("{\"status\":\"successful\",\"errors\":[],\"pickup_details\":[{\"pickup_id\":"
+                        + "\"1014314455\",\"package_ids\":[22080823]}]}", PickupCommandStatusResponse.class));
+        when(restApi.fetchWithAuthRetry(eq("/packages/22080823"), anyMap(), eq(Package.class)))
+                .thenThrow(new RuntimeException("timeout"));
+
+        // when
+        PickupOrder order = furgonetka().checkPickupOrder("cmd-1");
+
+        // then
+        assertEquals(CommandStatus.SUCCEEDED, order.status());
+        assertNull(order.bookedWindow());
+    }
+
+    @Test
     void checkOfASuccessfulPickupGivesItsId() throws Exception {
         // given
         when(restApi.fetchWithAuthRetry(eq("/pickup-commands/cmd-1"), anyMap(), eq(PickupCommandStatusResponse.class)))

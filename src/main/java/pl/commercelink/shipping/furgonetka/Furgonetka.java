@@ -423,6 +423,26 @@ class Furgonetka implements ShippingProvider {
         return PickupOrder.pending(commandId);
     }
 
+    private PickupOrder pickupSucceeded(String commandId, String pickupId, List<String> packageIds) {
+        return PickupOrder.succeeded(commandId, pickupId, packageIds,
+                packageIds.isEmpty() ? null : bookedWindow(packageIds.get(0)));
+    }
+
+    /**
+     * The window of the package's booked pickup: for a pickup ordered without a window it is the only place Furgonetka
+     * tells it. Null when it cannot be read, since the courier is ordered either way.
+     */
+    private PickupWindow bookedWindow(String packageId) {
+        try {
+            Package.BookedPickup booked = getPackageDetails(packageId).getBookedPickup();
+            return booked == null ? null : new PickupWindow(LocalDate.parse(booked.date()),
+                    LocalTime.parse(booked.minTime()), LocalTime.parse(booked.maxTime()), null);
+        } catch (RuntimeException e) {
+            log.warn("Pickup window of package {} could not be read from Furgonetka", packageId, e);
+            return null;
+        }
+    }
+
     @Override
     public PickupOrder checkPickupOrder(String commandId) {
         PickupCommandStatusResponse status;
@@ -444,7 +464,7 @@ class Furgonetka implements ShippingProvider {
                     ? PickupOrder.failed(commandId,
                             joinedErrors(status.getErrors(), "Furgonetka did not order the pickup"))
                     // one detail per pickup Furgonetka booked: a package listed in none of them was not picked up
-                    : PickupOrder.succeeded(commandId, status.getDetails().get(0).getPickupId(),
+                    : pickupSucceeded(commandId, status.getDetails().get(0).getPickupId(),
                             status.getDetails().stream().flatMap(d -> d.getPackageIds().stream()).distinct().toList());
             case "error" -> PickupOrder.failed(commandId, joinedErrors(status.getErrors(), "Furgonetka did not order the pickup"));
             default -> PickupOrder.pending(commandId);
