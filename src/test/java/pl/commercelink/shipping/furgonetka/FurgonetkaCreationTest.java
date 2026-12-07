@@ -74,6 +74,47 @@ class FurgonetkaCreationTest {
     }
 
     @Test
+    void createShipmentRefusedForAFieldSaysWhichAddressAndKeepsTheHttpCause() {
+        // given
+        when(restApi.postWithAuthRetry(eq("/packages"), any(), eq(Package.class)))
+                .thenThrow(new HttpClientException(400, "{\"errors\":[{\"path\":\"/receiver/name\","
+                        + "\"message\":\"Podane dane są za krótkie\",\"details\":\"\",\"code\":\"notSizeMin\"}]}"));
+
+        // when
+        ShippingException e = assertThrows(ShippingException.class, () -> furgonetka().createShipment(request(), "cmd-1"));
+
+        // then
+        assertEquals(List.of("Odbiorca – imię i nazwisko: Podane dane są za krótkie"), e.providerMessages());
+        assertEquals(400, assertInstanceOf(HttpClientException.class, e.getCause()).getStatusCode());
+    }
+
+    @Test
+    void namesAreSentInTheFormFurgonetkaAcceptsAndTheRestOfTheAddressAsGiven() throws Exception {
+        // given
+        ShipmentAddress store = new ShipmentAddress("Sklep 24", "Alfa 24 Sp. z o.o.", "Łobzowska 22/1", "31-140",
+                "Kraków", "PL", "sklep@example.com", "500600700");
+        ShipmentAddress receiver = new ShipmentAddress("Marcin Wo\u0301jcik", "Biuro (2 piętro)", "Jana Kazimierza 35/6",
+                "01-248", "Warszawa", "PL", "odbiorca@example.com", "602587360");
+        ShipmentRequest request = ShipmentRequest.builder().pickup(store).sender(store).receiver(receiver)
+                .parcels(List.of(new Parcel(20, 20, 20, 1, 100, "test", "package"))).carrierId("11906596").build();
+        ArgumentCaptor<Object> body = ArgumentCaptor.forClass(Object.class);
+        when(restApi.postWithAuthRetry(eq("/packages"), body.capture(), eq(Package.class)))
+                .thenReturn(json("{\"package_id\":\"21480003\"}", Package.class));
+
+        // when
+        furgonetka().createShipment(request, "cmd-1");
+
+        // then
+        JsonNode sent = JSON.readTree(JSON.writeValueAsString(body.getValue()));
+        assertEquals("Marcin Wójcik", sent.at("/receiver/name").asText());
+        assertEquals("Biuro (2 piętro)", sent.at("/receiver/company").asText());
+        assertEquals("Jana Kazimierza 35/6", sent.at("/receiver/street").asText());
+        assertTrue(sent.at("/sender/name").isNull());
+        assertTrue(sent.at("/pickup/name").isNull());
+        assertEquals("Alfa 24 Sp. z o.o.", sent.at("/sender/company").asText());
+    }
+
+    @Test
     void createShipmentWhosePackageGotAServerErrorIsRefusedWithoutTheHttpCause() {
         // given: nothing is ordered before the order command, so the caller may safely retry
         when(restApi.postWithAuthRetry(eq("/packages"), any(), eq(Package.class)))

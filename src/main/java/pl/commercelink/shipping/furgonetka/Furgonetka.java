@@ -129,7 +129,7 @@ class Furgonetka implements ShippingProvider {
 
     private static Address toAddress(pl.commercelink.shipping.api.ShipmentAddress src) {
         Address address = new Address();
-        address.setName(src.name());
+        address.setName(PersonName.forAddress(src.name(), src.company()));
         address.setCompany(src.company());
         address.setStreet(src.street());
         address.setPostcode(src.postcode());
@@ -173,7 +173,7 @@ class Furgonetka implements ShippingProvider {
      */
     private static ShippingException packageNotCreated(RuntimeException ex) {
         if (ex instanceof HttpClientException http && isClientError(http)) {
-            return new ShippingException(ex.getMessage(), ex);
+            return refusal(http);
         }
         log.warn("Furgonetka could not create the package", ex);
         // the status only: the body (an HTML error page or raw JSON) stays in the log above, not in what is shown
@@ -532,10 +532,15 @@ class Furgonetka implements ShippingProvider {
     }
 
     private RuntimeException handleHttpException(RuntimeException ex) {
-        if (ex instanceof HttpClientException) {
-            return new ShippingException(ex.getMessage(), ex);
+        if (ex instanceof HttpClientException http) {
+            return refusal(http);
         }
         return ex;
+    }
+
+    // the HTTP cause stays: the caller tells a refusal from an unknown outcome by its status
+    private static ShippingException refusal(HttpClientException ex) {
+        return new ShippingException(ex.getMessage(), ex, RefusalMessages.of(ex.getResponseBody()));
     }
 
 }
