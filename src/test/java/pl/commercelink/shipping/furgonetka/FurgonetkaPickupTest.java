@@ -82,6 +82,63 @@ class FurgonetkaPickupTest {
     }
 
     @Test
+    void orderPickupWithoutAWindowSendsNoPickupDate() throws Exception {
+        // given
+        ArgumentCaptor<Object> request = ArgumentCaptor.forClass(Object.class);
+        when(restApi.putWithAuthRetry(eq("/pickup-commands/cmd-1"), request.capture(), eq(Void.class))).thenReturn(null);
+
+        // when
+        PickupOrder order = furgonetka().orderPickup(List.of("1"), null, "cmd-1");
+
+        // then
+        assertEquals(CommandStatus.PENDING, order.status());
+        JsonNode sent = JSON.readTree(JSON.writeValueAsString(request.getValue()));
+        assertEquals(1, sent.get("packages").size());
+        assertFalse(sent.has("pickup_date"));
+    }
+
+    private void packageIs(String id, String service, boolean pickupAvailable, String pickupNumber) throws Exception {
+        when(restApi.fetchWithAuthRetry(eq("/packages/" + id), anyMap(), eq(Package.class)))
+                .thenReturn(JSON.readValue("{\"package_id\":\"" + id + "\",\"service\":\"" + service
+                        + "\",\"pickup_available\":" + pickupAvailable + ",\"pickup_number\":"
+                        + (pickupNumber == null ? "null" : "\"" + pickupNumber + "\"") + "}", Package.class));
+    }
+
+    @Test
+    void inpostPackagesWaitingForACourierAreOrderedWithoutAWindow() throws Exception {
+        // given
+        packageIs("1", "inpost", true, null);
+        packageIs("2", "inpost", true, null);
+
+        // when / then
+        assertTrue(furgonetka().ordersPickupWithoutWindow(List.of("1", "2"), null));
+    }
+
+    @Test
+    void aCarrierThatProposesPickupDatesIsNotOrderedWithoutAWindow() throws Exception {
+        // given
+        packageIs("1", "dpd", true, null);
+
+        // when / then
+        assertFalse(furgonetka().ordersPickupWithoutWindow(List.of("1"), null));
+    }
+
+    @Test
+    void anInpostPackageWithACourierBookedIsNotOrderedAgain() throws Exception {
+        // given
+        packageIs("1", "inpost", false, "1168793278");
+
+        // when / then
+        assertFalse(furgonetka().ordersPickupWithoutWindow(List.of("1"), null));
+    }
+
+    @Test
+    void noPackagesAreNotOrderedWithoutAWindow() {
+        // when / then
+        assertFalse(furgonetka().ordersPickupWithoutWindow(List.of(), null));
+    }
+
+    @Test
     void orderPickupRefusedThrows() {
         // given
         when(restApi.putWithAuthRetry(eq("/pickup-commands/cmd-1"), any(), eq(Void.class)))
@@ -117,6 +174,42 @@ class FurgonetkaPickupTest {
         // then
         assertEquals(CommandStatus.PENDING, order.status());
         assertEquals("cmd-1", order.commandId());
+    }
+
+    @Test
+    void checkOfASuccessfulPickupGivesTheWindowFurgonetkaBooked() throws Exception {
+        // given
+        when(restApi.fetchWithAuthRetry(eq("/pickup-commands/cmd-1"), anyMap(), eq(PickupCommandStatusResponse.class)))
+                .thenReturn(JSON.readValue("{\"status\":\"successful\",\"errors\":[],\"pickup_details\":[{\"pickup_id\":"
+                        + "\"1014314455\",\"package_ids\":[22080823]}]}", PickupCommandStatusResponse.class));
+        when(restApi.fetchWithAuthRetry(eq("/packages/22080823"), anyMap(), eq(Package.class)))
+                .thenReturn(JSON.readValue("{\"package_id\":\"22080823\",\"pickup_number\":\"1014314455\",\"pickup_date\":"
+                        + "{\"date\":\"2026-12-04\",\"min_time\":\"09:00\",\"max_time\":\"15:00\",\"hash\":null,\"info\":null,"
+                        + "\"custom_description\":null}}", Package.class));
+
+        // when
+        PickupOrder order = furgonetka().checkPickupOrder("cmd-1");
+
+        // then
+        assertEquals(new PickupWindow(LocalDate.of(2026, 12, 4), LocalTime.of(9, 0), LocalTime.of(15, 0), null),
+                order.bookedWindow());
+    }
+
+    @Test
+    void aPickupWhoseWindowCannotBeReadIsStillOrdered() throws Exception {
+        // given
+        when(restApi.fetchWithAuthRetry(eq("/pickup-commands/cmd-1"), anyMap(), eq(PickupCommandStatusResponse.class)))
+                .thenReturn(JSON.readValue("{\"status\":\"successful\",\"errors\":[],\"pickup_details\":[{\"pickup_id\":"
+                        + "\"1014314455\",\"package_ids\":[22080823]}]}", PickupCommandStatusResponse.class));
+        when(restApi.fetchWithAuthRetry(eq("/packages/22080823"), anyMap(), eq(Package.class)))
+                .thenThrow(new RuntimeException("timeout"));
+
+        // when
+        PickupOrder order = furgonetka().checkPickupOrder("cmd-1");
+
+        // then
+        assertEquals(CommandStatus.SUCCEEDED, order.status());
+        assertNull(order.bookedWindow());
     }
 
     @Test

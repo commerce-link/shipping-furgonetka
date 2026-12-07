@@ -27,6 +27,26 @@ class Package {
     // read-only: Furgonetka assigns it, the package POST body must not carry it
     @JsonProperty(value = "pickup_number", access = JsonProperty.Access.WRITE_ONLY)
     private String pickupNumber;
+    // read-only: the carrier's code of an existing package ("inpost"); the POST body names the service by service_id
+    @JsonProperty(value = "service", access = JsonProperty.Access.WRITE_ONLY)
+    private String service;
+
+    // read-only: the pickup the courier was booked for, set by Furgonetka once it is ordered
+    @JsonProperty(value = "pickup_date", access = JsonProperty.Access.WRITE_ONLY)
+    private BookedPickup bookedPickup;
+
+    BookedPickup getBookedPickup() {
+        return bookedPickup;
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record BookedPickup(@JsonProperty("date") String date, @JsonProperty("min_time") String minTime,
+                        @JsonProperty("max_time") String maxTime) {
+    }
+
+    String getService() {
+        return service;
+    }
 
     boolean isPickupAvailable() {
         return Boolean.TRUE.equals(pickupAvailable);
